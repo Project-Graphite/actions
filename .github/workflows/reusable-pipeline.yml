@@ -27,6 +27,9 @@ on:
       python-version:
         type: string
         default: "3.14"
+      redis:
+        type: boolean
+        default: false
     secrets:
       PLATFORM_APP_CLIENT_ID:
         required: false
@@ -49,6 +52,7 @@ jobs:
       services: ${{ needs.services.outputs.services }}
       node-version: ${{ inputs.node-version }}
       python-version: ${{ inputs.python-version }}
+      redis: ${{ inputs.redis }}
 
   images:
     name: Images
