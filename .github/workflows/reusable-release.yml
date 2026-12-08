@@ -133,7 +133,7 @@ jobs:
       - id: check
         name: Check whether to build ${{ matrix.name }}
         if: matrix.check
-        shell: ${{ runner.os == 'Windows' && 'powershell' || 'bash' }}
+        shell: bash
         env:
           PREVIOUS_TAG: ${{ needs.guard.outputs.previous }}
         run: ${{ matrix.check }}
@@ -156,8 +156,19 @@ jobs:
         if: steps.check.outputs.skip != 'true' && matrix.setup == 'gradle'
 
       - name: Build ${{ matrix.name }}
-        if: steps.check.outputs.skip != 'true'
-        shell: ${{ runner.os == 'Windows' && 'powershell' || 'bash' }}
+        if: steps.check.outputs.skip != 'true' && runner.os != 'Windows'
+        shell: bash
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+          ANDROID_KEYSTORE_BASE64: ${{ matrix.setup && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ matrix.setup && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+          ANDROID_KEY_ALIAS: ${{ matrix.setup && secrets.ANDROID_KEY_ALIAS || '' }}
+          ANDROID_KEY_PASSWORD: ${{ matrix.setup && secrets.ANDROID_KEY_PASSWORD || '' }}
+        run: ${{ matrix.build }}
+
+      - name: Build ${{ matrix.name }}
+        if: steps.check.outputs.skip != 'true' && runner.os == 'Windows'
+        shell: powershell
         env:
           VERSION: ${{ needs.guard.outputs.version }}
           ANDROID_KEYSTORE_BASE64: ${{ matrix.setup && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
