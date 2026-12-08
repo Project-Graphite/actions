@@ -12,9 +12,6 @@ on:
       deploy:
         type: boolean
         default: true
-      changelog:
-        type: boolean
-        default: true
       secrets-scan:
         type: boolean
         default: true
@@ -74,13 +71,6 @@ jobs:
     with:
       services: ${{ needs.services.outputs.services }}
       tag: ${{ needs.images.outputs.tag }}
-    secrets: inherit
-
-  changelog:
-    name: Changelog
-    needs: [images, deploy]
-    if: ${{ !cancelled() && inputs.changelog && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.images.result == 'success' && needs.deploy.result != 'failure' }}
-    uses: project-graphite/actions/.github/workflows/reusable-changelog.yml@main
     secrets: inherit
 
   secrets:
