@@ -56,20 +56,20 @@ A `Makefile` service owns its own environment setup. CI does not guess at pip, p
 | `reusable-deploy.yml` | Write the new image tag into `platform`, which deploys it |
 | `reusable-pr-checks.yml` | Diff-size label, path labels |
 | `reusable-gitleaks.yml` | Scan full history for committed secrets |
-| `reusable-package-release.yml` | Check an npm package repository, and on a version tag publish it as a GitHub release |
-| `reusable-changelog.yml` | Tag the next version from conventional commits and publish it as a GitHub Release |
+| `reusable-package-checks.yml` | Lint, test, build and dry-run pack an npm package repository |
+| `reusable-release.yml` | Build a repository's artifacts and publish the release for a version tag a person pushed |
 | `reusable-pipeline.yml` | Optional: the whole pull request and `main` pipeline above, with a boolean switch per stage |
 
-There is no registry workflow any more. The Hub receives the organisation webhook, and a push that
-changes a repository's `.graphite.yml` makes it dispatch `platform`'s **Sync registry**; a
-`registry.yml` in a project repository is dead and can be deleted.
+Repositories carry no manifest. Projects live in the Hub's database, and deployments in
+`platform/deploy/<slug>/deployment.yml`. No workflow creates a tag: a version is a tag a person
+pushes, and the Hub records every merge from the organisation webhook.
 
 ### reusable-pipeline
 
 | | |
 | :--- | :--- |
-| Inputs | `all` (`false`), `checks`, `deploy`, `changelog`, `secrets-scan`, `conventions` (all `true`), `node-version` (`24`), `python-version` (`3.14`) |
-| Secrets | `PLATFORM_APP_CLIENT_ID`, `PLATFORM_APP_PRIVATE_KEY` (optional; deploy and changelog need them) |
+| Inputs | `all` (`false`), `checks`, `deploy`, `secrets-scan`, `conventions` (all `true`), `node-version` (`24`), `python-version` (`3.14`) |
+| Secrets | `PLATFORM_APP_CLIENT_ID`, `PLATFORM_APP_PRIVATE_KEY` (optional; deploy needs them) |
 | Caller permissions | `contents: read`, `packages: write`, `issues: write`, `pull-requests: write` |
 
 Call it with `secrets: inherit`, as `project-template` does, or pass the two secrets by name.
@@ -142,36 +142,31 @@ labels.
 Runs the pinned release binary against full history. The `gitleaks-action` marketplace action needs
 a paid licence key for organisation repositories; the binary does not.
 
-### reusable-package-release
+### reusable-package-checks
 
 | | |
 | :--- | :--- |
-| Inputs | `node-version` (default `24`), `release` (boolean, default `false`) |
+| Inputs | `node-version` (default `24`) |
 
 For repositories that ship an npm package from their root instead of services, such as
 `graphite-ui`. They have no `Dockerfile`, so `reusable-detect-services` finds nothing; call this
 workflow instead.
 
-Every run does `npm ci`, then `lint` and `test` if present, then `build`. Without `release`, it lists
-the files `npm pack` would ship.
+Every run does `npm ci`, then `lint` and `test` if present, then `build`, then lists the files
+`npm pack` would ship. Releases go through `reusable-release` with `package: true`.
 
-With `release: true`, call it from a workflow triggered by a `v*` tag. It checks that the tag matches
-the `package.json` version, packs the package, attests the tarball's build provenance, and creates
-the GitHub release with the tarball attached. Apps install that release asset by URL, so installs
-need no registry account or token.
-
-### reusable-changelog
+### reusable-release
 
 | | |
 | :--- | :--- |
-| Secrets | `PLATFORM_APP_CLIENT_ID`, `PLATFORM_APP_PRIVATE_KEY` |
+| Inputs | `artifacts` (JSON list of `{ name, runs-on, setup, check, build, path }`, default `[]`), `package` (boolean), `latest-with-assets` (boolean) |
+| Secrets | `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` (optional) |
 
-Checks out `graphite-hub` and runs its `npm run sync:releases -- --cut` for the calling
-repository: it reads the listed projects from `platform/projects/`, tags the next version from the
-conventional commits since the last tag (`v1.2.0`, or `<slug>/v1.2.0` for a project inside an
-epic), and publishes a GitHub Release with generated notes for each new tag. The Hub records the
-release from the organisation webhook. The platform GitHub App's token needs `contents: write` on
-`graphite-hub`, `platform` and the calling repository, which receives the tag and the release.
+Call it from a `release.yml` triggered only by `push: tags: ['v*']`. It refuses a tag pushed by a bot or
+App, or one that is not `vX.Y.Z` or `<project>/vX.Y.Z`. It builds each artifact, attests it, and publishes
+the release with the annotated tag's message as its notes, or generated notes since the previous version
+when the tag is lightweight. With `package: true` it packs and attests the npm package and attaches the
+tarball. Nothing in it creates a tag.
 
 ## Versioning
 
@@ -210,7 +205,7 @@ the call site:
 | :--- | :--- |
 | pushes images (`reusable-docker-build-push`) | `contents: read`, `packages: write` |
 | labels pull requests (`reusable-pr-checks`) | `contents: read`, `issues: write`, `pull-requests: write` |
-| publishes a package release (`reusable-package-release` with `release: true`) | `contents: write`, `id-token: write`, `attestations: write` |
+| publishes a release (`reusable-release`) | `contents: write`, `id-token: write`, `attestations: write` |
 | anything else | nothing; the read-only default is enough |
 
 Without the grant, `reusable-pr-checks` fails at startup with no job log and
