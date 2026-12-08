@@ -1,0 +1,313 @@
+name: Release
+
+on:
+  workflow_call:
+    inputs:
+      artifacts:
+        type: string
+        default: '[]'
+      package:
+        type: boolean
+        default: false
+      latest-with-assets:
+        type: boolean
+        default: false
+    secrets:
+      ANDROID_KEYSTORE_BASE64:
+        required: false
+      ANDROID_KEYSTORE_PASSWORD:
+        required: false
+      ANDROID_KEY_ALIAS:
+        required: false
+      ANDROID_KEY_PASSWORD:
+        required: false
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      project: ${{ steps.tag.outputs.project }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+      previous: ${{ steps.tag.outputs.previous }}
+    steps:
+      - name: Verify the tag push came from a person
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          SENDER_TYPE: ${{ github.event.sender.type }}
+          DELETED: ${{ github.event.deleted }}
+        run: |
+          case "$TRIGGERING_ACTOR" in
+            *'[bot]') echo "::error::Bots cannot run releases."; exit 1 ;;
+          esac
+          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF_TYPE" != tag || "$DELETED" == true ]]; then
+            echo "::error::A pushed version tag is required."
+            exit 1
+          fi
+          if [[ "$SENDER_TYPE" != User || "$(gh api "users/$TRIGGERING_ACTOR" --jq .type)" != User ]]; then
+            echo "::error::A person must push the tag and start the release run."
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: tag
+        name: Read the current and previous versions
+        shell: bash
+        run: |
+          node <<'NODE'
+          const { execFileSync } = require('node:child_process');
+          const fs = require('node:fs');
+          const tagPattern = /^(?:(?<slug>[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?)\/)?v(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
+          const match = process.env.GITHUB_REF_NAME.match(tagPattern);
+          if (!match) {
+            console.error('::error::Invalid version tag.');
+            process.exit(1);
+          }
+          const { slug = '', version } = match.groups;
+
+          const numeric = /^\d+$/;
+          const order = (a, b) => Number(a > b) - Number(a < b);
+          function compare(a, b) {
+            const [left, leftPre] = a.split(/-(.*)/s);
+            const [right, rightPre] = b.split(/-(.*)/s);
+            const leftCore = left.split('.').map(BigInt);
+            const rightCore = right.split('.').map(BigInt);
+            for (let i = 0; i < 3; i++) {
+              if (leftCore[i] !== rightCore[i]) return order(leftCore[i], rightCore[i]);
+            }
+            if (!leftPre || !rightPre) return Number(!leftPre) - Number(!rightPre);
+            const x = leftPre.split('.');
+            const y = rightPre.split('.');
+            for (let i = 0; i < Math.min(x.length, y.length); i++) {
+              const xNumeric = numeric.test(x[i]);
+              const yNumeric = numeric.test(y[i]);
+              if (xNumeric !== yNumeric) return xNumeric ? -1 : 1;
+              const difference = xNumeric ? order(BigInt(x[i]), BigInt(y[i])) : order(x[i], y[i]);
+              if (difference) return difference;
+            }
+            return order(x.length, y.length);
+          }
+          const tags = execFileSync('git', ['tag', '--merged', 'HEAD'], { encoding: 'utf8' });
+          const [previous] = tags.split('\n')
+            .map(tag => ({ tag, ...tag.match(tagPattern)?.groups }))
+            .filter(tag => tag.version && (tag.slug ?? '') === slug && compare(tag.version, version) < 0)
+            .sort((a, b) => compare(b.version, a.version));
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, [
+            `project=${slug}`,
+            `version=${version}`,
+            `prerelease=${version.includes('-')}`,
+            `previous=${previous?.tag ?? ''}`,
+            '',
+          ].join('\n'));
+          NODE
+
+  artifacts:
+    needs: guard
+    if: ${{ inputs.artifacts != '[]' }}
+    runs-on: ${{ matrix.runs-on }}
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.artifacts) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: check
+        name: Check whether to build ${{ matrix.name }}
+        if: matrix.check
+        shell: bash
+        env:
+          PREVIOUS_TAG: ${{ needs.guard.outputs.previous }}
+        run: ${{ matrix.check }}
+
+      - uses: actions/setup-node@v7
+        if: steps.check.outputs.skip != 'true' && matrix.setup == 'capacitor'
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: actions/setup-java@v5
+        if: steps.check.outputs.skip != 'true' && (matrix.setup == 'capacitor' || matrix.setup == 'gradle')
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: ${{ matrix.setup == 'capacitor' && 'gradle' || '' }}
+
+      - uses: gradle/actions/setup-gradle@v6
+        if: steps.check.outputs.skip != 'true' && matrix.setup == 'gradle'
+
+      - name: Build ${{ matrix.name }}
+        if: steps.check.outputs.skip != 'true' && runner.os != 'Windows'
+        shell: bash
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+          ANDROID_KEYSTORE_BASE64: ${{ matrix.setup && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ matrix.setup && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+          ANDROID_KEY_ALIAS: ${{ matrix.setup && secrets.ANDROID_KEY_ALIAS || '' }}
+          ANDROID_KEY_PASSWORD: ${{ matrix.setup && secrets.ANDROID_KEY_PASSWORD || '' }}
+        run: ${{ matrix.build }}
+
+      - name: Build ${{ matrix.name }}
+        if: steps.check.outputs.skip != 'true' && runner.os == 'Windows'
+        shell: powershell
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+          ANDROID_KEYSTORE_BASE64: ${{ matrix.setup && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ matrix.setup && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+          ANDROID_KEY_ALIAS: ${{ matrix.setup && secrets.ANDROID_KEY_ALIAS || '' }}
+          ANDROID_KEY_PASSWORD: ${{ matrix.setup && secrets.ANDROID_KEY_PASSWORD || '' }}
+        run: ${{ matrix.build }}
+
+      - uses: actions/attest-build-provenance@v4
+        if: steps.check.outputs.skip != 'true'
+        with:
+          subject-path: ${{ matrix.path }}
+
+      - uses: actions/upload-artifact@v7
+        if: steps.check.outputs.skip != 'true'
+        with:
+          name: release-${{ matrix.name }}
+          path: ${{ matrix.path }}
+          if-no-files-found: error
+          overwrite: true
+
+  package:
+    needs: guard
+    if: inputs.package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+
+      - run: npm ci
+
+      - name: Lint
+        run: npm run lint --if-present
+
+      - name: Test
+        run: npm run test --if-present
+
+      - name: Build
+        run: npm run build
+
+      - name: Check the tag matches the package version
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [[ "$version" != "$VERSION" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $version."
+            exit 1
+          fi
+
+      - id: pack
+        name: Pack
+        shell: bash
+        run: |
+          file="$(npm pack | tail -n 1)"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: ${{ steps.pack.outputs.file }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-package
+          path: ${{ steps.pack.outputs.file }}
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: [guard, artifacts, package]
+    if: ${{ !cancelled() && needs.guard.result == 'success' && (needs.artifacts.result == 'success' || needs.artifacts.result == 'skipped') && (needs.package.result == 'success' || needs.package.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        if: needs.artifacts.result == 'success' || needs.package.result == 'success'
+        with:
+          pattern: release-*
+          path: ${{ runner.temp }}/release-assets
+
+      - name: Publish the GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PREVIOUS_TAG: ${{ needs.guard.outputs.previous }}
+          PRERELEASE: ${{ needs.guard.outputs.prerelease }}
+          LATEST_WITH_ASSETS: ${{ inputs.latest-with-assets }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          notes="$RUNNER_TEMP/release-notes.md"
+          read -r tag_type tag_sha < <(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq '"\(.object.type) \(.object.sha)"')
+          if [[ "$tag_type" == tag ]]; then
+            gh api "repos/$GH_REPO/git/tags/$tag_sha" --jq .message | sed '/^-----BEGIN PGP SIGNATURE-----$/,$d' > "$notes"
+          else
+            previous=()
+            if [[ -n "$PREVIOUS_TAG" ]]; then
+              previous=(-f "previous_tag_name=$PREVIOUS_TAG")
+            fi
+            gh api "repos/$GH_REPO/releases/generate-notes" -f "tag_name=$tag" "${previous[@]}" --jq .body > "$notes"
+          fi
+
+          shopt -s globstar nullglob
+          assets=()
+          for file in "$RUNNER_TEMP"/release-assets/**/*; do
+            if [[ -f "$file" ]]; then
+              assets+=("$file")
+            fi
+          done
+          options=(--verify-tag --title "$tag" --notes-file "$notes" "--prerelease=$PRERELEASE")
+          if [[ "$LATEST_WITH_ASSETS" == true ]]; then
+            if [[ "$PRERELEASE" == false && ${#assets[@]} -gt 0 ]]; then
+              options+=(--latest)
+            else
+              options+=(--latest=false)
+            fi
+          fi
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            if (( ${#assets[@]} )); then
+              gh release upload "$tag" "${assets[@]}" --clobber
+            fi
+            gh release edit "$tag" "${options[@]}" --draft=false
+          else
+            gh release create "$tag" "${assets[@]}" "${options[@]}"
+          fi
