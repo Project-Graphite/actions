@@ -35,7 +35,7 @@ jobs:
           repository: ${{ github.repository_owner }}/platform
           token: ${{ steps.app-token.outputs.token }}
 
-      - name: Read registry entry
+      - name: Read deployment file
         id: entry
         env:
           REPO_NAME: ${{ github.event.repository.name }}
@@ -43,17 +43,16 @@ jobs:
           set -euo pipefail
 
           SLUG="$(echo "$REPO_NAME" | tr '[:upper:]' '[:lower:]')"
-          export SLUG
+          DEPLOYMENT="deploy/${SLUG}/deployment.yml"
 
-          if [ ! -f "projects/${SLUG}.yml" ]; then
-            echo "::error::No registry entry at projects/${SLUG}.yml in the platform repository."
-            echo "Add an entry with slug ${SLUG} to this repository's .graphite.yml before it can deploy."
+          if [ ! -f "$DEPLOYMENT" ]; then
+            echo "::error::Add $DEPLOYMENT to the platform repository before deploying ${SLUG}."
             exit 1
           fi
 
-          kind="$(python3 -c "import os,yaml;print(yaml.safe_load(open(f\"projects/{os.environ['SLUG']}.yml\"))['deploy']['kind'])")"
+          kind="$(python3 -c "import sys,yaml;print(yaml.safe_load(open(sys.argv[1]))['kind'])" "$DEPLOYMENT")"
           if [ "$kind" != "compose" ] && [ "$kind" != "pages" ]; then
-            echo "Registry entry declares kind: ${kind}, which has nothing to deploy."
+            echo "$DEPLOYMENT declares kind: ${kind}, which has nothing to deploy."
           fi
 
           echo "slug=${SLUG}" >> "$GITHUB_OUTPUT"
