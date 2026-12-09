@@ -1,214 +1,86 @@
 # actions
 
-Reusable GitHub Actions workflows called by Project Graphite repositories.
+Reusable GitHub Actions workflows shared by every Project Graphite repository. A project calls them
+instead of copying CI, so each step is defined once and a fix lands everywhere.
 
-Project repositories call the workflows here for service detection, checks, image builds, deploy
-records, releases, PR conventions and secret scanning, so each step is defined in one place and
-changes to it land once.
+## What it does
 
-## The service convention
+- Finds the services a change touches: a top-level folder with a `Dockerfile` is a service.
+- Lints, tests and builds each changed service.
+- Builds each changed service's image and pushes it to GHCR.
+- Records the new image tag in `platform`, which deploys it.
+- Labels pull requests by size and path, and scans history for committed secrets.
+- Publishes a release when a person pushes a version tag.
 
-**A top-level folder containing a `Dockerfile` is a deployable service.**
+## How it works
 
+A project's `pipeline.yml` calls `reusable-pipeline`, which calls the workflows below. Pull requests
+stop after the image build; a push to `main` goes on to deploy.
+
+```mermaid
+flowchart LR
+    P["project repo<br/>.github/workflows/pipeline.yml"] --> R[reusable-pipeline]
+    R --> D[reusable-detect-services]
+    D --> C[reusable-checks]
+    C --> I["reusable-docker-build-push<br/>push only on main"]
+    I --> Y["reusable-deploy<br/>main only"]
+    R --> G[reusable-gitleaks]
+    R --> PR["reusable-pr-checks<br/>pull requests only"]
+    Y --> PL["platform repo<br/>deploy/slug/values"]
+    PL --> V[deploy to the VPS]
 ```
-my-project/
-├── frontend/Dockerfile    -> service "frontend"
-├── server/Dockerfile      -> service "server"
-├── worker/Dockerfile      -> service "worker"
-└── docs/                  -> not a service
-```
 
-Nothing declares this list. `reusable-detect-services` derives it, and the build, check and deploy
-workflows fan out over it. Adding a service means adding a folder with a `Dockerfile`; no CI
-change is needed.
-
-A single-service project still puts its code in a folder (`app/`, `api/`), not at the repository
-root. That keeps image names uniform: `ghcr.io/project-graphite/<repo>/<service>`.
+The deploy step writes `IMAGE_TAG=<tag>` into `platform/deploy/<slug>/values`. That push runs
+platform's own **Deploy** workflow, which does the rollout.
 
 A service that builds from paths outside its folder lists them in `<service>/.build-contexts`, one
-`name=path` per line, relative to the repository root:
+`name=path` per line. A change under a listed path counts as a change to the service, and each line
+is passed to the build as a named context.
 
-```
-emulator=./gb-emulator
-```
+## The workflows
 
-`reusable-detect-services` counts a change under a listed path as a change to the service, and
-`reusable-docker-build-push` passes each line as a named build context, which the `Dockerfile`
-reads with `COPY --from=emulator`.
+Call them at `@main`: `uses: project-graphite/actions/.github/workflows/<name>.yml@main`. There is no
+version tag.
 
-## Per-service checks
+| Workflow | What it does | Main inputs |
+| :--- | :--- | :--- |
+| `reusable-pipeline` | The whole pull request and `main` pipeline, one switch per stage | `all`, `checks`, `deploy`, `secrets-scan`, `conventions`, `redis`, `node-version`, `python-version` |
+| `reusable-detect-services` | Outputs the changed services as a JSON array | `all` |
+| `reusable-checks` | Lint, test and build each service | `services`, `node-version`, `python-version`, `redis` |
+| `reusable-docker-build-push` | Build each service; push `sha-<short>` and `latest` tags | `services`, `push` |
+| `reusable-deploy` | Write the image tag into `platform` | `services`, `tag` |
+| `reusable-pr-checks` | Size label and path labels | `xs-max`, `s-max`, `m-max`, `l-max` |
+| `reusable-gitleaks` | Scan full history for secrets | `version` |
+| `reusable-package-checks` | Lint, test, build and dry-run pack an npm package at the repo root | `node-version` |
+| `reusable-release` | Build, attest and publish a release for a version tag | `artifacts`, `package`, `latest-with-assets` |
 
-| Folder contains | Runs |
-| :--- | :--- |
-| `package.json` | `npm ci`, then `lint`, `test` and `build` scripts if present |
-| `Makefile` | `make install`, `make lint`, `make test` — all three are required |
-| neither | nothing; the image build is the only gate |
+Per-service checks: a folder with `package.json` runs `npm ci`, then `lint`, `test` and `build` if
+present. A folder with a `Makefile` runs `make install`, `make lint` and `make test`. A folder with
+neither is gated by the image build alone.
 
-A `Makefile` service owns its own environment setup. CI does not guess at pip, poetry or uv.
+Deploy needs `PLATFORM_APP_CLIENT_ID` and `PLATFORM_APP_PRIVATE_KEY`; call `reusable-pipeline` with
+`secrets: inherit`. The slug is the repository name in lower case, and `deploy/<slug>/deployment.yml`
+must exist in `platform`, or the job fails. Only `compose` and `pages` deployments record a tag.
 
-## Workflows
-
-| Workflow | Purpose |
-| :--- | :--- |
-| `reusable-detect-services.yml` | Outputs the services changed in this event, as a JSON array |
-| `reusable-checks.yml` | Lint, test and build each changed service |
-| `reusable-docker-build-push.yml` | Build each changed service and push to GHCR |
-| `reusable-deploy.yml` | Write the new image tag into `platform`, which deploys it |
-| `reusable-pr-checks.yml` | Diff-size label, path labels |
-| `reusable-gitleaks.yml` | Scan full history for committed secrets |
-| `reusable-package-checks.yml` | Lint, test, build and dry-run pack an npm package repository |
-| `reusable-release.yml` | Build a repository's artifacts and publish the release for a version tag a person pushed |
-| `reusable-pipeline.yml` | Optional: the whole pull request and `main` pipeline above, with a boolean switch per stage |
-
-Repositories carry no manifest. Projects live in the Hub's database, and deployments in
-`platform/deploy/<slug>/deployment.yml`. No workflow creates a tag: a version is a tag a person
-pushes, and the Hub records every merge from the organisation webhook.
-
-### reusable-pipeline
-
-| | |
-| :--- | :--- |
-| Inputs | `all` (`false`), `checks`, `deploy`, `secrets-scan`, `conventions` (all `true`), `node-version` (`24`), `python-version` (`3.14`) |
-| Secrets | `PLATFORM_APP_CLIENT_ID`, `PLATFORM_APP_PRIVATE_KEY` (optional; deploy needs them) |
-| Caller permissions | `contents: read`, `packages: write`, `issues: write`, `pull-requests: write` |
-
-Call it with `secrets: inherit`, as `project-template` does, or pass the two secrets by name.
-
-On a pull request it runs checks, an image build without push, gitleaks and conventions. On a push
-to `main` it runs checks, pushes the images, deploys, publishes the release and runs gitleaks.
-
-### reusable-detect-services
-
-| | |
-| :--- | :--- |
-| Inputs | `all` (boolean, default `false`) — select every service, not just changed ones |
-| Outputs | `services` — JSON array, e.g. `["frontend","server"]` |
-
-On a pull request it compares against the base commit. On a push it compares against the previous
-commit. When that commit is unreachable — a new branch, a force push — it selects every service.
-
-### reusable-checks
-
-| | |
-| :--- | :--- |
-| Inputs | `services` (required), `node-version` (default `24`), `python-version` (default `3.14`) |
-
-### reusable-docker-build-push
-
-| | |
-| :--- | :--- |
-| Inputs | `services` (required), `push` (boolean, default `true`) |
-| Outputs | `tag` — `sha-<short>`, the tag applied to every image in the run |
-
-Pushes `ghcr.io/<owner>/<repo>/<service>` tagged `sha-<short>` and `latest`. Layer cache is scoped
-per service, so one service rebuilding does not invalidate another.
-
-### reusable-deploy
-
-| | |
-| :--- | :--- |
-| Inputs | `services` (required, e.g. `["app"]`, or `["site"]` for a static site), `tag` (default `sha-<short>` of the pushed commit) |
-| Secrets | `PLATFORM_APP_CLIENT_ID`, `PLATFORM_APP_PRIVATE_KEY` |
-
-The slug is the calling repository's name in lower case, so `Graphite-Tracker` reads
-`projects/graphite-tracker.yml`. When that file in `platform` declares `deploy.kind: compose` or
-`pages` and `deploy/<slug>/` exists there, it writes `IMAGE_TAG=<tag>` as the first line of
-`deploy/<slug>/values`, commits `chore(<slug>): deploy <tag>` and pushes to `main`, retrying a
-race with another deploy three times. That push runs the platform **Deploy** workflow. Any other
-kind, or no deploy folder, records nothing.
-
-It fails if `projects/<slug>.yml` does not exist in `platform` — a repository cannot deploy until
-it has a registry entry.
-
-### reusable-pr-checks
-
-| | |
-| :--- | :--- |
-| Inputs | `xs-max` (10), `s-max` (50), `m-max` (200), `l-max` (600) |
-
-Size counts changed lines excluding lockfiles, so a dependency bump is not labelled `size/xl`.
-
-Path labels apply only if the calling repository has a `.github/labeler.yml`.
-
-Size and path labels are skipped on pull requests from forks, whose `GITHUB_TOKEN` cannot write
-labels.
-
-### reusable-gitleaks
-
-| | |
-| :--- | :--- |
-| Inputs | `version` (default `8.30.1`) |
-
-Runs the pinned release binary against full history. The `gitleaks-action` marketplace action needs
-a paid licence key for organisation repositories; the binary does not.
-
-### reusable-package-checks
-
-| | |
-| :--- | :--- |
-| Inputs | `node-version` (default `24`) |
-
-For repositories that ship an npm package from their root instead of services, such as
-`graphite-ui`. They have no `Dockerfile`, so `reusable-detect-services` finds nothing; call this
-workflow instead.
-
-Every run does `npm ci`, then `lint` and `test` if present, then `build`, then lists the files
-`npm pack` would ship. Releases go through `reusable-release` with `package: true`.
-
-### reusable-release
-
-| | |
-| :--- | :--- |
-| Inputs | `artifacts` (JSON list of `{ name, runs-on, setup, check, build, path }`, default `[]`), `package` (boolean), `latest-with-assets` (boolean) |
-| Secrets | `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` (optional) |
-
-Call it from a `release.yml` triggered only by `push: tags: ['v*']`. It refuses a tag pushed by a bot or
-App, or one that is not `vX.Y.Z` or `<project>/vX.Y.Z`. It builds each artifact, attests it, and publishes
-the release with the annotated tag's message as its notes, or generated notes since the previous version
-when the tag is lightweight. With `package: true` it packs and attests the npm package and attaches the
-tarball. Nothing in it creates a tag.
-
-## Versioning
-
-Call these workflows at `@main`:
-
-```yaml
-uses: project-graphite/actions/.github/workflows/reusable-checks.yml@main
-```
-
-There is no version tag. A moving `v1` had to be force-pushed after every change here, which is a
-step that gets forgotten, and a stale tag is harder to diagnose than a bad commit. Changes to these
-workflows go through review on this repository and reach every caller at once.
-
-A repository that needs to hold back can pin a commit SHA at the call site.
-
-## Calling them
-
-See [project-template](https://github.com/project-graphite/project-template) for the one workflow
-file every project repository needs: `pipeline.yml`.
+`reusable-release` runs from a workflow triggered by `push: tags: ['v*']`. It refuses tags pushed by a
+bot, and tags that are not `vX.Y.Z` or `<project>/vX.Y.Z`. Notes come from the annotated tag's
+message, or are generated when the tag is lightweight. Nothing here creates a tag.
 
 ## Permissions
 
-The organisation leaves `GITHUB_TOKEN` read-only by default. A reusable workflow cannot request
-more than its caller grants, so jobs that call a workflow needing write access must grant it at
-the call site:
+The organisation keeps `GITHUB_TOKEN` read-only, and a reusable workflow cannot ask for more than its
+caller grants. Grant it on the calling job:
 
-```yaml
-  build:
-    permissions:
-      contents: read
-      packages: write
-    uses: project-graphite/actions/.github/workflows/reusable-docker-build-push.yml@main
-```
-
-| Calling a workflow that | Grant |
+| Calling | Grant |
 | :--- | :--- |
-| pushes images (`reusable-docker-build-push`) | `contents: read`, `packages: write` |
-| labels pull requests (`reusable-pr-checks`) | `contents: read`, `issues: write`, `pull-requests: write` |
-| publishes a release (`reusable-release`) | `contents: write`, `id-token: write`, `attestations: write` |
-| anything else | nothing; the read-only default is enough |
+| `reusable-docker-build-push` | `contents: read`, `packages: write` |
+| `reusable-pr-checks` | `contents: read`, `issues: write`, `pull-requests: write` |
+| `reusable-release` | `contents: write`, `id-token: write`, `attestations: write` |
 
-Without the grant, `reusable-pr-checks` fails at startup with no job log and
-`reusable-docker-build-push` fails when it pushes. Widening the organisation default to read-write
-would also fix it, and is the wrong trade: every workflow in every repository would get write access
-it does not need.
+## Use it
+
+Start from [project-template](https://github.com/Project-Graphite/project-template), which already
+holds the one workflow file a project needs. This repository checks its own workflows with
+actionlint on every pull request.
+
+Part of [Project Graphite](https://project-graphite.com).
