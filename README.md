@@ -1,7 +1,12 @@
-# actions
+<p align="center"><img src=".images/icon.png" width="96" alt="actions"></p>
 
-Reusable GitHub Actions workflows shared by every Project Graphite repository. A project calls them
-instead of copying CI, so each step is defined once and a fix lands everywhere.
+<h1 align="center">actions</h1>
+
+<p align="center">The checks, builds and releases that nearly every Project Graphite repository shares.</p>
+
+On the first day I made thirteen commits to the pipeline and eight more hunting for one missing line. I only wanted to
+go through that once. So most projects here don't have a pipeline of their own. They call these workflows, and when I
+fix one, it's fixed everywhere.
 
 ## What it does
 
