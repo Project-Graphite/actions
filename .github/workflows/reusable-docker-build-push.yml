@@ -11,33 +11,33 @@ on:
         default: true
     outputs:
       tag:
-        value: ${{ jobs.meta.outputs.tag }}
+        value: ${{ jobs.build.outputs.tag }}
 
 jobs:
-  meta:
-    name: Tag
+  build:
+    name: ${{ matrix.service }}
     if: ${{ inputs.services != '[]' }}
     runs-on: ubuntu-latest
     outputs:
-      tag: ${{ steps.compute.outputs.tag }}
-      image: ${{ steps.compute.outputs.image }}
-    steps:
-      - id: compute
-        run: |
-          set -euo pipefail
-          echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
-          echo "image=ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
-
-  build:
-    name: ${{ matrix.service }}
-    needs: meta
-    runs-on: ubuntu-latest
+      tag: ${{ steps.meta.outputs.tag }}
     strategy:
       fail-fast: false
       matrix:
         service: ${{ fromJSON(inputs.services) }}
     steps:
       - uses: actions/checkout@v7
+
+      - id: meta
+        env:
+          SERVICE: ${{ matrix.service }}
+        run: |
+          {
+            echo "tag=sha-${GITHUB_SHA::7}"
+            echo "image=ghcr.io/${GITHUB_REPOSITORY,,}/$SERVICE"
+            echo "contexts<<EOF"
+            grep -s '=' "$SERVICE/.build-contexts" || true
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v4
 
@@ -48,25 +48,14 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - id: contexts
-        env:
-          CONTEXTS_FILE: ${{ matrix.service }}/.build-contexts
-        run: |
-          set -euo pipefail
-          {
-            echo "value<<EOF"
-            if [ -f "$CONTEXTS_FILE" ]; then grep '=' "$CONTEXTS_FILE" || true; fi
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
-
       - uses: docker/build-push-action@v7
         with:
           context: ${{ matrix.service }}
-          build-contexts: ${{ steps.contexts.outputs.value }}
+          build-contexts: ${{ steps.meta.outputs.contexts }}
           push: ${{ inputs.push }}
           provenance: false
           tags: |
-            ${{ needs.meta.outputs.image }}/${{ matrix.service }}:${{ needs.meta.outputs.tag }}
-            ${{ needs.meta.outputs.image }}/${{ matrix.service }}:latest
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
+            ${{ steps.meta.outputs.image }}:latest
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}

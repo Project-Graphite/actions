@@ -12,7 +12,7 @@ fix one, it's fixed everywhere.
 
 - Finds the services a change touches: a top-level folder with a `Dockerfile` is a service.
 - Lints, tests and builds each changed service.
-- Builds each changed service's image and pushes it to GHCR.
+- Builds each service's image and pushes it to GHCR.
 - Records the new image tag in `platform`, which deploys it.
 - Labels pull requests by size and path, and scans history for committed secrets.
 - Publishes a release when a person pushes a version tag.
@@ -49,23 +49,25 @@ version tag.
 
 | Workflow | What it does | Main inputs |
 | :--- | :--- | :--- |
-| `reusable-pipeline` | The whole pull request and `main` pipeline, one switch per stage | `all`, `checks`, `deploy`, `secrets-scan`, `conventions`, `redis`, `node-version`, `python-version` |
-| `reusable-detect-services` | Outputs the changed services as a JSON array | `all` |
-| `reusable-checks` | Lint, test and build each service | `services`, `node-version`, `python-version`, `redis` |
+| `reusable-pipeline` | The whole pull request and `main` pipeline, one switch per stage | `checks`, `deploy`, `secrets-scan`, `conventions`, `redis` |
+| `reusable-detect-services` | Outputs the changed services as a JSON array; a push that changes one selects all | `all` |
+| `reusable-checks` | Lint, test and build each service | `services`, `redis` |
 | `reusable-docker-build-push` | Build each service; push `sha-<short>` and `latest` tags | `services`, `push` |
 | `reusable-deploy` | Write the image tag into `platform` | `services`, `tag` |
-| `reusable-pr-checks` | Size label and path labels | `xs-max`, `s-max`, `m-max`, `l-max` |
-| `reusable-gitleaks` | Scan full history for secrets | `version` |
-| `reusable-package-checks` | Lint, test, build and dry-run pack an npm package at the repo root | `node-version` |
+| `reusable-pr-checks` | Size label and path labels | |
+| `reusable-gitleaks` | Scan full history for secrets | |
+| `reusable-package-checks` | Lint, test, build and dry-run pack an npm package at the repo root | |
 | `reusable-release` | Build, attest and publish a release for a version tag | `artifacts`, `package`, `latest-with-assets` |
 
 Per-service checks: a folder with `package.json` runs `npm ci`, then `lint`, `test` and `build` if
-present. A folder with a `Makefile` runs `make install`, `make lint` and `make test`. A folder with
-neither is gated by the image build alone.
+present, on Node 24. A folder with a `Makefile` runs `make install lint test`, with Python 3.14. A
+folder with neither is gated by the image build alone. The Node steps live once, in `node-checks/`,
+which `reusable-package-checks` and `reusable-release` use too.
 
 Deploy needs `PLATFORM_APP_CLIENT_ID` and `PLATFORM_APP_PRIVATE_KEY`; call `reusable-pipeline` with
 `secrets: inherit`. The slug is the repository name in lower case, and `deploy/<slug>/deployment.yml`
-must exist in `platform`, or the job fails. Only `compose` and `pages` deployments record a tag.
+must exist in `platform`, or the job fails. One tag covers every service of a project, so a push to
+`main` that changes one service builds them all.
 
 `reusable-release` runs from a workflow triggered by `push: tags: ['v*']`. It refuses tags pushed by a
 bot, and tags that are not `vX.Y.Z` or `<project>/vX.Y.Z`. Notes come from the annotated tag's
