@@ -1,0 +1,24 @@
+name: Node checks
+description: Install, lint, test and build a Node package
+
+inputs:
+  directory:
+    description: Folder that holds package.json
+    default: .
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      with:
+        node-version: "24"
+        cache: npm
+        cache-dependency-path: ${{ inputs.directory }}/package-lock.json
+
+    - shell: bash
+      working-directory: ${{ inputs.directory }}
+      run: |
+        npm ci
+        npm run lint --if-present
+        npm run test --if-present
+        npm run build --if-present

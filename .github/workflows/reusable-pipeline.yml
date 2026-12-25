@@ -3,9 +3,6 @@ name: Pipeline
 on:
   workflow_call:
     inputs:
-      all:
-        type: boolean
-        default: false
       checks:
         type: boolean
         default: true
@@ -18,27 +15,14 @@ on:
       conventions:
         type: boolean
         default: true
-      node-version:
-        type: string
-        default: "24"
-      python-version:
-        type: string
-        default: "3.14"
       redis:
         type: boolean
         default: false
-    secrets:
-      PLATFORM_APP_CLIENT_ID:
-        required: false
-      PLATFORM_APP_PRIVATE_KEY:
-        required: false
 
 jobs:
   services:
     name: Detect
     uses: project-graphite/actions/.github/workflows/reusable-detect-services.yml@main
-    with:
-      all: ${{ inputs.all }}
 
   checks:
     name: Checks
@@ -47,8 +31,6 @@ jobs:
     uses: project-graphite/actions/.github/workflows/reusable-checks.yml@main
     with:
       services: ${{ needs.services.outputs.services }}
-      node-version: ${{ inputs.node-version }}
-      python-version: ${{ inputs.python-version }}
       redis: ${{ inputs.redis }}
 
   images:

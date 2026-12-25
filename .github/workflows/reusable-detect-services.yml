@@ -28,25 +28,22 @@ jobs:
         run: |
           set -euo pipefail
 
-          mapfile -t known < <(
-            git ls-files -- '*/Dockerfile' | grep -E '^[^/]+/Dockerfile$' | cut -d/ -f1 | sort -u
-          )
+          mapfile -t known < <(git ls-files -- ':(glob)*/Dockerfile' | cut -d/ -f1)
 
           selected=()
-          if [ "$BUILD_ALL" = "true" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+          for service in "${known[@]}"; do
+            paths=("$service")
+            if [ -f "$service/.build-contexts" ]; then
+              mapfile -t -O 1 paths < <(sed -n 's/^[^=]*=//p' "$service/.build-contexts")
+            fi
+            git diff --quiet "$BASE_SHA" HEAD -- "${paths[@]}" || selected+=("$service")
+          done
+
+          if [ "$BUILD_ALL" = true ] || { [ "$GITHUB_EVENT_NAME" = push ] && [ "${#selected[@]}" -gt 0 ]; }; then
             selected=("${known[@]}")
-          else
-            for service in "${known[@]}"; do
-              paths=("$service")
-              if [ -f "$service/.build-contexts" ]; then
-                mapfile -t -O 1 paths < <(sed -n 's/^[^=]*=//p' "$service/.build-contexts")
-              fi
-              git diff --quiet "$BASE_SHA" HEAD -- "${paths[@]}" || selected+=("$service")
-            done
           fi
 
           services="$(jq -nc '$ARGS.positional' --args "${selected[@]}")"
           echo "services=$services" >> "$GITHUB_OUTPUT"
-
           echo "Known services: ${known[*]}"
           echo "Selected: $services"

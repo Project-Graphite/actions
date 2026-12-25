@@ -9,11 +9,6 @@ on:
       tag:
         type: string
         default: ""
-    secrets:
-      PLATFORM_APP_CLIENT_ID:
-        required: false
-      PLATFORM_APP_PRIVATE_KEY:
-        required: false
 
 jobs:
   deploy:
@@ -35,63 +30,38 @@ jobs:
           repository: ${{ github.repository_owner }}/platform
           token: ${{ steps.app-token.outputs.token }}
 
-      - name: Read deployment file
-        id: entry
+      - name: Record the image tag
         env:
-          REPO_NAME: ${{ github.event.repository.name }}
+          TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
+          slug="${GITHUB_REPOSITORY#*/}"
+          slug="${slug,,}"
+          tag="${TAG:-sha-${GITHUB_SHA::7}}"
 
-          SLUG="$(echo "$REPO_NAME" | tr '[:upper:]' '[:lower:]')"
-          DEPLOYMENT="deploy/${SLUG}/deployment.yml"
-
-          if [ ! -f "$DEPLOYMENT" ]; then
-            echo "::error::Add $DEPLOYMENT to the platform repository before deploying ${SLUG}."
+          if [ ! -f "deploy/$slug/deployment.yml" ]; then
+            echo "::error::Add deploy/$slug/deployment.yml to the platform repository before deploying $slug."
             exit 1
           fi
 
-          kind="$(python3 -c "import sys,yaml;print(yaml.safe_load(open(sys.argv[1]))['kind'])" "$DEPLOYMENT")"
-          if [ "$kind" != "compose" ] && [ "$kind" != "pages" ]; then
-            echo "$DEPLOYMENT declares kind: ${kind}, which has nothing to deploy."
-          fi
-
-          echo "slug=${SLUG}" >> "$GITHUB_OUTPUT"
-          echo "kind=${kind}" >> "$GITHUB_OUTPUT"
-
-      - name: Record the image tag
-        if: ${{ steps.entry.outputs.kind == 'compose' || steps.entry.outputs.kind == 'pages' }}
-        env:
-          TAG: ${{ inputs.tag }}
-          SLUG: ${{ steps.entry.outputs.slug }}
-        run: |
-          set -euo pipefail
-          export TAG="${TAG:-sha-${GITHUB_SHA::7}}"
-
-          python3 - <<'PY'
-          import os, pathlib
-
-          path = pathlib.Path("deploy") / os.environ["SLUG"] / "values"
-          lines = [line for line in (path.read_text().splitlines() if path.exists() else []) if not line.startswith("IMAGE_TAG=")]
-          path.write_text("\n".join([f"IMAGE_TAG={os.environ['TAG']}", *lines]) + "\n")
-          PY
+          rest="$(grep -sv '^IMAGE_TAG=' "deploy/$slug/values" || true)"
+          printf '%s\n' "IMAGE_TAG=$tag" ${rest:+"$rest"} > "deploy/$slug/values"
 
           git config user.name "graphite-deploy"
           git config user.email "deploy@project-graphite.com"
-          git add "deploy/${SLUG}/values"
-
+          git add "deploy/$slug/values"
           if git diff --cached --quiet; then
-            echo "IMAGE_TAG is already ${TAG}; nothing to record."
+            echo "IMAGE_TAG is already $tag; nothing to record."
             exit 0
           fi
-
-          git commit --message "chore(${SLUG}): deploy ${TAG}"
+          git commit --message "chore($slug): deploy $tag"
 
           for attempt in 1 2 3; do
             if git pull --rebase --quiet origin main && git push origin HEAD:main; then
-              echo "Recorded ${TAG} for ${SLUG}."
+              echo "Recorded $tag for $slug."
               exit 0
             fi
-            echo "Push raced with another deploy; retrying (${attempt}/3)."
+            echo "Push raced with another deploy; retrying ($attempt/3)."
             sleep $(( attempt * 5 ))
           done
 
