@@ -55,7 +55,7 @@ version tag.
 | `reusable-pr-checks` | Size label and path labels | |
 | `reusable-gitleaks` | Scan full history for secrets | |
 | `reusable-package-checks` | Lint, test, build and dry-run pack an npm package at the repo root | |
-| `reusable-release` | Build, attest and publish a release for a version tag | `artifacts`, `package`, `latest-with-assets` |
+| `reusable-release` | Build, attest and publish a release for a version tag | `artifacts`, `package`, `latest-with-assets`, `stage` |
 
 Checks depend on the files in each service folder.
 
@@ -73,6 +73,10 @@ must exist in `platform`, or the job fails. One tag covers every service of a pr
 `reusable-release` runs from a workflow triggered by `push: tags: ['v*']`. It refuses tags pushed by a
 bot, and tags that are not `vX.Y.Z` or `<project>/vX.Y.Z`. Notes come from the annotated tag's
 message, or are generated when the tag is lightweight. Nothing here creates a tag.
+
+To build while other checks still run, call it twice in the same workflow: once with `stage: build`,
+and once with `stage: publish` in a job that needs the build and the checks. Without `stage` it does
+both.
 
 ## Permissions
 
