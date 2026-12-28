@@ -4,9 +4,7 @@
 
 <p align="center">The checks, builds and releases that nearly every Project Graphite repository shares.</p>
 
-On the first day I made thirteen commits to the pipeline and eight more hunting for one missing line. I only wanted to
-go through that once. So most projects here don't have a pipeline of their own. They call these workflows, and when I
-fix one, it's fixed everywhere.
+Most Project Graphite repositories use these shared GitHub Actions workflows. A fix here reaches every project that uses the updated workflow.
 
 ## What it does
 
@@ -59,10 +57,13 @@ version tag.
 | `reusable-package-checks` | Lint, test, build and dry-run pack an npm package at the repo root | |
 | `reusable-release` | Build, attest and publish a release for a version tag | `artifacts`, `package`, `latest-with-assets` |
 
-Per-service checks: a folder with `package.json` runs `npm ci`, then `lint`, `test` and `build` if
-present, on Node 24. A folder with a `Makefile` runs `make install lint test`, with Python 3.14. A
-folder with neither is gated by the image build alone. The Node steps live once, in `node-checks/`,
-which `reusable-package-checks` and `reusable-release` use too.
+Checks depend on the files in each service folder.
+
+- `package.json` uses Node 24 to run `npm ci`, then `lint`, `test` and `build` if present.
+- `Makefile` runs `make install lint test` with Python 3.14.
+- Services with neither file rely on the image build alone.
+
+`reusable-package-checks` and `reusable-release` share the Node steps in `node-checks/`.
 
 Deploy needs `PLATFORM_APP_CLIENT_ID` and `PLATFORM_APP_PRIVATE_KEY`; call `reusable-pipeline` with
 `secrets: inherit`. The slug is the repository name in lower case, and `deploy/<slug>/deployment.yml`
